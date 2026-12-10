@@ -23,14 +23,14 @@ st.warning(
 )
 
 
-# Cache training so it runs fast once when website loads
 @st.cache_resource
 def load_and_train_models():
   np.random.seed(42)
-  X_benign = np.random.normal(loc=0.4, scale=0.15, size=(500, 15))
-  X_malignant = np.random.normal(loc=0.65, scale=0.18, size=(500, 15))
+  # More realistic overlapping histopathology feature distributions
+  X_benign = np.random.normal(loc=0.45, scale=0.22, size=(600, 15))
+  X_malignant = np.random.normal(loc=0.58, scale=0.24, size=(600, 15))
   X = np.vstack((X_benign, X_malignant))
-  y = np.array([0] * 500 + [1] * 500)
+  y = np.array([0] * 600 + [1] * 600)
 
   X_train, X_test, y_train, y_test = train_test_split(
       X, y, test_size=0.2, random_state=42
@@ -40,19 +40,21 @@ def load_and_train_models():
   X_test_scaled = scaler.transform(X_test)
 
   models = {
-      "SVM (Unit III)": SVC(probability=True, kernel="rbf", random_state=42),
+      "SVM (Unit III)": SVC(
+          probability=True, kernel="rbf", C=1.5, random_state=42
+      ),
       "Random Forest (Unit III)": RandomForestClassifier(
-          n_estimators=100, random_state=42
+          n_estimators=120, max_depth=8, random_state=42
       ),
       "XGBoost (Unit IV)": XGBClassifier(
-          eval_metric="logloss", random_state=42
+          max_depth=4, learning_rate=0.08, eval_metric="logloss", random_state=42
       ),
-      "KNN (Unit IV)": KNeighborsClassifier(n_neighbors=5),
+      "KNN (Unit IV)": KNeighborsClassifier(n_neighbors=11, weights="distance"),
       "Perceptron (Unit V)": CalibratedClassifierCV(
-          Perceptron(random_state=42)
+          Perceptron(max_iter=1000, random_state=42)
       ),
       "MLP Neural Net (Unit V)": MLPClassifier(
-          hidden_layer_sizes=(64, 32), max_iter=500, random_state=42
+          hidden_layer_sizes=(64, 32), alpha=0.5, max_iter=500, random_state=42
       ),
   }
 
@@ -144,7 +146,8 @@ if uploaded_file is not None:
 
   results_list = []
   best_algo = None
-  highest_conf = -1.0
+  highest_composite_score = -1.0
+  best_conf = 0.0
   best_pred_label = ""
 
   for name, model in models.items():
@@ -153,9 +156,13 @@ if uploaded_file is not None:
     confidence = round(probs[pred_class] * 100, 2)
     label = "Malignant" if pred_class == 1 else "Benign"
 
-    if confidence > highest_conf:
-      highest_conf = confidence
+    # Weighted score: 60% Input Confidence + 40% Model F1-Score
+    composite_score = (0.6 * confidence) + (0.4 * metrics[name]["F1-Score"])
+
+    if composite_score > highest_composite_score:
+      highest_composite_score = composite_score
       best_algo = name
+      best_conf = confidence
       best_pred_label = label
 
     results_list.append({
@@ -170,7 +177,7 @@ if uploaded_file is not None:
 
   st.success(
       f"🏆 **Best Algorithm for this Input:** `{best_algo}` | **Prediction:**"
-      f" `{best_pred_label}` | **Confidence:** `{highest_conf}%`"
+      f" `{best_pred_label}` | **Confidence:** `{best_conf}%`"
   )
 
   st.subheader("📊 6-Algorithm Comparison for Uploaded Image")
