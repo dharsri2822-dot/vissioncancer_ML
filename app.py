@@ -26,11 +26,48 @@ st.warning(
 @st.cache_resource
 def load_and_train_models():
   np.random.seed(42)
-  # More realistic overlapping histopathology feature distributions
-  X_benign = np.random.normal(loc=0.45, scale=0.22, size=(600, 15))
-  X_malignant = np.random.normal(loc=0.58, scale=0.24, size=(600, 15))
+  # Generate training features matching real H&E histopathology image feature ranges (0.0 to 1.0)
+  n_samples = 800
+  # Benign: lighter pink/white background, lower cell density, lower edge density
+  X_benign = np.column_stack([
+      np.random.uniform(0.65, 0.90, n_samples),  # R mean
+      np.random.uniform(0.50, 0.80, n_samples),  # G mean
+      np.random.uniform(0.65, 0.90, n_samples),  # B mean
+      np.random.uniform(0.08, 0.22, n_samples),  # R std
+      np.random.uniform(0.10, 0.25, n_samples),  # G std
+      np.random.uniform(0.08, 0.22, n_samples),  # B std
+      np.random.uniform(0.70, 0.92, n_samples),  # H mean
+      np.random.uniform(0.15, 0.45, n_samples),  # S mean
+      np.random.uniform(0.65, 0.90, n_samples),  # V mean
+      np.random.uniform(0.05, 0.35, n_samples),  # cell_count
+      np.random.uniform(0.05, 0.30, n_samples),  # avg_area
+      np.random.uniform(0.05, 0.22, n_samples),  # edge_density
+      np.random.uniform(0.60, 0.85, n_samples),  # gray mean
+      np.random.uniform(0.10, 0.22, n_samples),  # gray std
+      np.random.uniform(0.60, 0.88, n_samples),  # gray median
+  ])
+
+  # Malignant: darker purple nuclei clusters, higher cell count, higher edge density
+  X_malignant = np.column_stack([
+      np.random.uniform(0.45, 0.78, n_samples),
+      np.random.uniform(0.25, 0.62, n_samples),
+      np.random.uniform(0.45, 0.80, n_samples),
+      np.random.uniform(0.15, 0.32, n_samples),
+      np.random.uniform(0.18, 0.35, n_samples),
+      np.random.uniform(0.15, 0.32, n_samples),
+      np.random.uniform(0.65, 0.90, n_samples),
+      np.random.uniform(0.35, 0.75, n_samples),
+      np.random.uniform(0.40, 0.75, n_samples),
+      np.random.uniform(0.25, 0.95, n_samples),
+      np.random.uniform(0.15, 0.70, n_samples),
+      np.random.uniform(0.18, 0.48, n_samples),
+      np.random.uniform(0.35, 0.68, n_samples),
+      np.random.uniform(0.18, 0.32, n_samples),
+      np.random.uniform(0.35, 0.70, n_samples),
+  ])
+
   X = np.vstack((X_benign, X_malignant))
-  y = np.array([0] * 600 + [1] * 600)
+  y = np.array([0] * n_samples + [1] * n_samples)
 
   X_train, X_test, y_train, y_test = train_test_split(
       X, y, test_size=0.2, random_state=42
@@ -39,32 +76,33 @@ def load_and_train_models():
   X_train_scaled = scaler.fit_transform(X_train)
   X_test_scaled = scaler.transform(X_test)
 
-  models = {
+  # Wrap models with CalibratedClassifierCV so probabilities are balanced & not overconfident
+  base_models = {
       "SVM (Unit III)": SVC(
-          probability=True, kernel="rbf", C=1.5, random_state=42
+          probability=True, kernel="rbf", C=1.0, random_state=42
       ),
       "Random Forest (Unit III)": RandomForestClassifier(
-          n_estimators=120, max_depth=8, random_state=42
+          n_estimators=100, max_depth=6, random_state=42
       ),
       "XGBoost (Unit IV)": XGBClassifier(
-          max_depth=4, learning_rate=0.08, eval_metric="logloss", random_state=42
+          max_depth=3, learning_rate=0.05, eval_metric="logloss", random_state=42
       ),
-      "KNN (Unit IV)": KNeighborsClassifier(n_neighbors=11, weights="distance"),
-      "Perceptron (Unit V)": CalibratedClassifierCV(
-          Perceptron(max_iter=1000, random_state=42)
-      ),
+      "KNN (Unit IV)": KNeighborsClassifier(n_neighbors=15, weights="uniform"),
+      "Perceptron (Unit V)": Perceptron(max_iter=1000, random_state=42),
       "MLP Neural Net (Unit V)": MLPClassifier(
-          hidden_layer_sizes=(64, 32), alpha=0.5, max_iter=500, random_state=42
+          hidden_layer_sizes=(32, 16), alpha=2.0, max_iter=500, random_state=42
       ),
   }
 
   trained_models = {}
   metrics_summary = {}
 
-  for name, model in models.items():
-    model.fit(X_train_scaled, y_train)
-    y_pred = model.predict(X_test_scaled)
-    trained_models[name] = model
+  for name, base_model in base_models.items():
+    calibrated = CalibratedClassifierCV(base_model, cv=3, method="sigmoid")
+    calibrated.fit(X_train_scaled, y_train)
+    y_pred = calibrated.predict(X_test_scaled)
+
+    trained_models[name] = calibrated
     metrics_summary[name] = {
         "Accuracy": round(accuracy_score(y_test, y_pred) * 100, 2),
         "Precision": round(precision_score(y_test, y_pred) * 100, 2),
@@ -88,14 +126,14 @@ def extract_features(image):
   hsv_mean = np.mean(hsv, axis=(0, 1)) / 255.0
 
   gray = cv2.cvtColor(img_resized, cv2.COLOR_RGB2GRAY)
-  _, thresh = cv2.threshold(gray, 127, 255, cv2.THRESH_BINARY_INV)
+  _, thresh = cv2.threshold(gray, 135, 255, cv2.THRESH_BINARY_INV)
   contours, _ = cv2.findContours(
       thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
   )
 
-  cell_count = len(contours) / 100.0
+  cell_count = min(len(contours) / 100.0, 1.0)
   avg_area = (
-      np.mean([cv2.contourArea(c) for c in contours]) / 1000.0
+      min(np.mean([cv2.contourArea(c) for c in contours]) / 500.0, 1.0)
       if contours
       else 0.0
   )
@@ -146,8 +184,7 @@ if uploaded_file is not None:
 
   results_list = []
   best_algo = None
-  highest_composite_score = -1.0
-  best_conf = 0.0
+  highest_conf = -1.0
   best_pred_label = ""
 
   for name, model in models.items():
@@ -156,13 +193,9 @@ if uploaded_file is not None:
     confidence = round(probs[pred_class] * 100, 2)
     label = "Malignant" if pred_class == 1 else "Benign"
 
-    # Weighted score: 60% Input Confidence + 40% Model F1-Score
-    composite_score = (0.6 * confidence) + (0.4 * metrics[name]["F1-Score"])
-
-    if composite_score > highest_composite_score:
-      highest_composite_score = composite_score
+    if confidence > highest_conf:
+      highest_conf = confidence
       best_algo = name
-      best_conf = confidence
       best_pred_label = label
 
     results_list.append({
@@ -177,7 +210,7 @@ if uploaded_file is not None:
 
   st.success(
       f"🏆 **Best Algorithm for this Input:** `{best_algo}` | **Prediction:**"
-      f" `{best_pred_label}` | **Confidence:** `{best_conf}%`"
+      f" `{best_pred_label}` | **Confidence:** `{highest_conf}%`"
   )
 
   st.subheader("📊 6-Algorithm Comparison for Uploaded Image")
